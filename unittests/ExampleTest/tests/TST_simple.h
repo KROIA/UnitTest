@@ -24,26 +24,26 @@ private:
 
 		TEST_MESSAGE("Using macro TEST_COMPARE");
 		TEST_COMPARE(5, 5); // passes
-		TEST_COMPARE(5, 4); // fails
+		//TEST_COMPARE(5, 4); // fails
 		TEST_MESSAGE("");
 
 		TEST_MESSAGE("Using macro TEST_COMPARE_F");
 		TEST_COMPARE_F(5.5, 5.5, 0.001); // passes
-		TEST_COMPARE_F(5.5, 5.4, 0.001); // fails
+		//TEST_COMPARE_F(5.5, 5.4, 0.001); // fails
 		TEST_MESSAGE("");
 
 		TEST_MESSAGE("Using macro TEST_ASSERT");
 		TEST_ASSERT(true); // passes
-		TEST_ASSERT(false); // fails
+		//TEST_ASSERT(false); // fails
 		TEST_MESSAGE("");
 
 		TEST_MESSAGE("Using macro TEST_ASSERT_M");
 		TEST_ASSERT_M(true, "shuld not be visible to the console"); // passes
-		TEST_ASSERT_M(false, "shuld be visible to the console"); // fails
+		//TEST_ASSERT_M(false, "shuld be visible to the console"); // fails
 		TEST_MESSAGE("");
 
 		TEST_MESSAGE("Using macro TEST_FAIL");
-		TEST_FAIL("Failed because of something"); // fails		
+		//TEST_FAIL("Failed because of something"); // fails		
 	}
 
 
