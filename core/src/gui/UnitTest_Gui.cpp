@@ -253,6 +253,31 @@ namespace UnitTest
 				QApplication::processEvents();
 			}
 
+#ifdef Q_OS_WIN
+			// Win32's SetCursorPos() and WindowFromPoint() speak *physical* screen pixels. Qt's
+			// mapToGlobal() answers in *logical*, device-independent ones. The two are the same
+			// number only while the application is not high-DPI scaled, which is why feeding one
+			// to the other went unnoticed for so long.
+			//
+			// On a 250% display it puts the cursor at 40% of the intended position — outside the
+			// window entirely. Measured: a window physically at (484,428)-(1516,1266) was aimed at
+			// with (349,269), and WindowFromPoint there resolved to an unrelated application. So
+			// this is not only a missed assert, it injects real mouse clicks into whatever else
+			// happens to be on screen.
+			//
+			// ponytail: one ratio for the whole conversion. Correct for a uniform desktop and for
+			// the single-screen case every GUI test actually runs in; a multi-monitor setup with
+			// *different* per-screen scale factors would need the ratio of the screen the point
+			// lands on, which cannot be known before the point is converted.
+			POINT physicalGlobal(QWidget* target, const QPoint& localPos)
+			{
+				const QPoint global = target->mapToGlobal(localPos);
+				const qreal ratio = target->devicePixelRatioF();
+				return POINT{ static_cast<LONG>(qRound(global.x() * ratio)),
+							  static_cast<LONG>(qRound(global.y() * ratio)) };
+			}
+#endif
+
 			QModelIndex indexAt(QAbstractItemView* view, int row, int column)
 			{
 				if (!view || !view->model())
@@ -1107,13 +1132,16 @@ namespace UnitTest
 				return false;
 			}
 			mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-			const QPoint globalFrom = target->mapToGlobal(fromLocal);
-			const QPoint globalTo = target->mapToGlobal(toLocal);
+			// Interpolated in physical pixels for the same reason moveCursorReal() converts: every
+			// intermediate SetCursorPos() would otherwise walk a path the window is not on.
+			const POINT globalFrom = physicalGlobal(target, fromLocal);
+			const POINT globalTo = physicalGlobal(target, toLocal);
 			const int stepCount = steps > 0 ? steps : 1;
 			for (int step = 1; step <= stepCount; ++step)
 			{
-				const QPoint global = globalFrom + (globalTo - globalFrom) * step / stepCount;
-				SetCursorPos(global.x(), global.y());
+				SetCursorPos(
+					static_cast<int>(globalFrom.x + (globalTo.x - globalFrom.x) * step / stepCount),
+					static_cast<int>(globalFrom.y + (globalTo.y - globalFrom.y) * step / stepCount));
 				waitFor([] { return false; }, 10);
 			}
 			mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
@@ -1136,8 +1164,8 @@ namespace UnitTest
 			window->raise();
 			window->activateWindow();
 			QApplication::processEvents();
-			const QPoint global = target->mapToGlobal(localPos);
-			return SetCursorPos(global.x(), global.y()) != FALSE;
+			const POINT global = physicalGlobal(target, localPos);
+			return SetCursorPos(global.x, global.y) != FALSE;
 #else
 			Q_UNUSED(target); Q_UNUSED(localPos);
 			return false;

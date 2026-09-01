@@ -9,7 +9,10 @@
 //   * real (`clickReal`, `typeReal`, `dragReal`) — asks the widget where it is (`mapToGlobal`),
 //     drives the OS cursor there and injects a driver-level event. Slower, needs a visible focused
 //     window, disturbable by anything else on screen — but it proves the whole stack, including
-//     that the widget is genuinely hittable and not covered by something else.
+//     that the widget is genuinely hittable and not covered by something else. On Windows it
+//     converts Qt's logical coordinates to physical pixels first, because SetCursorPos() speaks
+//     physical ones — without that it aims off-window on any high-DPI-scaled application and
+//     injects real clicks into whatever else is there.
 //
 // LAYOUT-PROOF BY CONSTRUCTION. Widgets are addressed by `objectName` (the name Designer already
 // gives them) or by visible text, and every position is resolved from the widget at run time.
