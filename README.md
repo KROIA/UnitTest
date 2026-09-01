@@ -5,6 +5,7 @@
 - [Test class](#test-class)
 - [Test function macros](#test-function-macros)
 - [Run the test classes ](#run-the-test-classes)
+- [GUI testing](#gui-testing)
 --------------
 ## Overview
 This is a simple unit test library.<br>
@@ -132,4 +133,123 @@ The output of tests can look like this:
 
 <img src="documentation/output.png" alt="Overview" width="500"/>
 
+
+-------
+## GUI testing
+Qt widgets can be driven directly from a test: click buttons, type into fields, pick table rows,
+walk menus and answer dialogs — without screenshots and without hard-coded pixel coordinates.<br>
+
+Widgets are addressed by their **objectName** (the name Qt Designer gives them) or by the text the
+user reads, and every position is resolved from the widget at run time. Moving a widget or
+re-arranging a layout therefore does not break a test; renaming a widget does, which is the point.<br>
+
+### Enabling it
+The library itself stays Qt-free. The GUI driver lives in `core/inc/gui` and `core/src/gui` behind
+the **UNITTEST_GUI_ENABLED** macro, so it compiles to nothing unless a project asks for it.<br>
+In the test target that wants it:
+``` cmake
+set(QT_MODULES Core Gui Widgets)
+set(QT_ENABLE ON)
+
+include_directories(${UNITTEST_DIR}/core/inc/gui)
+list(APPEND ADDITONAL_SOURCES "${UNITTEST_DIR}/core/src/gui/UnitTest_Gui.cpp")
+add_definitions(-DUNITTEST_GUI_ENABLED)
+```
+A complete, runnable setup is in `examples/GuiExample`.<br>
+
+### A test
+``` c++
+#include "UnitTest.h"
+#include "UnitTest_Gui.h"
+
+TEST_FUNCTION(fillingTheFormAddsAnOrderLine)
+{
+    TEST_START;
+
+    OrderWindow window;                                   // the widget under test
+    TEST_ASSERT(UnitTest::Gui::showAndWait(&window));      // shown AND mapped, not just show()
+
+    TEST_ASSERT(UnitTest::Gui::type(
+        UnitTest::Gui::find<QLineEdit>("partEdit", &window), "LM358DR"));
+    TEST_ASSERT(UnitTest::Gui::setSpinValue(
+        UnitTest::Gui::find<QSpinBox>("quantitySpin", &window), 25));
+    TEST_ASSERT(UnitTest::Gui::selectComboText(
+        UnitTest::Gui::find<QComboBox>("supplierCombo", &window), "Digi-Key"));
+    TEST_ASSERT(UnitTest::Gui::click(
+        UnitTest::Gui::find<QPushButton>("addButton", &window)));
+
+    TEST_COMPARE(UnitTest::Gui::find<QListWidget>("basketList", &window)->count(), 1);
+}
+```
+`UnitTest::Gui::ensureApplication()` creates the `QApplication` if the test binary has none.<br>
+
+### What the driver offers
+**Finding**<br>
+`find<T>(objectName)`, `findWidget`, `findWidgetByText`, `findChildrenOfClass`, `findAction`,
+`dumpWidgetTree` — print the last one when a lookup fails, it shows what the tree actually holds.<br>
+
+**Input**<br>
+`click`, `clickAt`, `doubleClick`, `rightClick`, `hover`, `wheel`, `drag`, `dragBetween`,
+`type`, `clearAndType`, `keyClick`, `keySequence`.<br>
+
+**Common widgets**, driven through their UI so `toggled` / `editingFinished` handlers really run<br>
+`setChecked`, `selectComboText`, `selectComboIndex`, `setSpinValue`, `setSliderValue`,
+`selectTab`, `triggerAction`, `triggerMenuPath({"File","Export","CSV..."})`.<br>
+
+**Item views**, addressed by what is on screen instead of an index nobody can see<br>
+`rowWithText`, `cellText`, `rowCount`, `columnCount`, `clickCell`, `doubleClickCell`,
+`clickRowWithText`, `selectRow`, `dragRow`, `findTreeItem`/`clickTreeItem` by text path,
+`clickListItem`. Cells are scrolled into view before they are clicked.<br>
+
+**Windows and dialogs**<br>
+`waitFor`, `waitForWidget`, `waitForWindowOfClass`, `waitForClosed`, `closeWindow`.<br>
+A modal dialog blocks in `exec()`, so what should happen to it is registered **before** the
+blocking call:
+``` c++
+UnitTest::Gui::onNextMessageBox("&Yes");                  // answers the confirmation
+UnitTest::Gui::click(UnitTest::Gui::find<QPushButton>("clearButton", &window));
+
+UnitTest::Gui::onNextWindow("myDialog", [](QWidget*)      // fills a dialog in and accepts it
+{
+    UnitTest::Gui::type(UnitTest::Gui::find<QLineEdit>("quantityEdit"), "12");
+    UnitTest::Gui::click(UnitTest::Gui::findWidgetByText("OK"));
+});
+dialog.exec();
+```
+
+### Watch mode
+By default everything runs at full speed and windows flash past in milliseconds. One call makes the
+same test followable by a human — useful while writing a test, or when showing someone what it does:
+``` c++
+UnitTest::Gui::setStepDelay(650);          // 0 = full speed, the default
+UnitTest::Gui::setHighlightEnabled(true);  // marks the widget about to be driven
+UnitTest::Gui::narrate("Filling in an order line");   // printed only in watch mode
+```
+Every action then pauses afterwards, text appears letter by letter, and a translucent marker is
+drawn over the target. The marker is a separate overlay window, never a stylesheet on the widget
+under test — that widget's own stylesheet may carry meaning.<br>
+`examples/GuiExample` runs in watch mode by default and takes `--fast` for the CI behaviour.<br>
+
+### Synthetic and real input
+Two layers, and the difference matters:<br>
+- **Synthetic** (`click`, `type`, ...) builds `QMouseEvent`/`QKeyEvent` and sends it straight to the
+widget. The cursor does not move, no window needs focus, nothing on the desktop is disturbed, and
+it runs at full speed. **This is what a test suite should use.**<br>
+- **Real** (`clickReal`, `doubleClickReal`, `dragReal`, `typeReal`, `moveCursorReal`) asks the widget
+where it is on screen and injects driver-level input there. It proves the whole stack, including
+that the widget is genuinely hittable and not covered by something else — but it needs the window
+to be foreground and the cursor undisturbed, so **anything else using the desktop can break it**.
+Keep it out of the default suite, or gate it behind an environment variable. Windows only for now;
+it returns `false` on other platforms.<br>
+
+### Things worth knowing
+- A **hidden or disabled** widget always refuses input and the call returns `false`. A test that
+"clicks" what a user could not click is worse than no test.<br>
+- Check boxes and radio buttons are clicked on the rect the style says reacts, not on the widget
+centre — a layout stretches them across the row while only the indicator and label are clickable.<br>
+- Spin box values are typed and committed by **focus-out, not Return**: inside a `QDialog`, Return
+triggers the default button and would close the dialog the test is filling in.<br>
+- Never `sleep` in a GUI test. `waitFor(predicate, timeoutMs)` keeps the event loop running, which
+is what the widget needs in order to react.<br>
+- Native file dialogs cannot be driven; set `QFileDialog::DontUseNativeDialog` in code under test.<br>
 
