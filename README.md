@@ -169,14 +169,10 @@ TEST_FUNCTION(fillingTheFormAddsAnOrderLine)
     OrderWindow window;                                   // the widget under test
     TEST_ASSERT(UnitTest::Gui::showAndWait(&window));      // shown AND mapped, not just show()
 
-    TEST_ASSERT(UnitTest::Gui::type(
-        UnitTest::Gui::find<QLineEdit>("partEdit", &window), "LM358DR"));
-    TEST_ASSERT(UnitTest::Gui::setSpinValue(
-        UnitTest::Gui::find<QSpinBox>("quantitySpin", &window), 25));
-    TEST_ASSERT(UnitTest::Gui::selectComboText(
-        UnitTest::Gui::find<QComboBox>("supplierCombo", &window), "Digi-Key"));
-    TEST_ASSERT(UnitTest::Gui::click(
-        UnitTest::Gui::find<QPushButton>("addButton", &window)));
+    TEST_ASSERT(UnitTest::Gui::type(UnitTest::Gui::find<QLineEdit>("partEdit", &window), "LM358DR"));
+    TEST_ASSERT(UnitTest::Gui::setSpinValue(UnitTest::Gui::find<QSpinBox>("quantitySpin", &window), 25));
+    TEST_ASSERT(UnitTest::Gui::selectComboText(UnitTest::Gui::find<QComboBox>("supplierCombo", &window), "Digi-Key"));
+    TEST_ASSERT(UnitTest::Gui::click(UnitTest::Gui::find<QPushButton>("addButton", &window)));
 
     TEST_COMPARE(UnitTest::Gui::find<QListWidget>("basketList", &window)->count(), 1);
 }
