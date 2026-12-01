@@ -5,6 +5,7 @@
 #include <vector>
 #include <functional>
 #include <chrono>
+#include <sstream>
 
 /*
 	Test macros
@@ -31,6 +32,14 @@ typedef std::chrono::system_clock::time_point TimePoint;
 
 namespace UnitTest
 {
+	// Shortest form of a number for test messages: 0.01 -> "0.01" (std::to_string would give "0.010000")
+	inline std::string toShortString(double value)
+	{
+		std::ostringstream stream;
+		stream << value;
+		return stream.str();
+	}
+
 	class UNIT_TEST_API Test
 	{
 	public:
@@ -184,12 +193,12 @@ namespace UnitTest
         Test::TestResult res; \
         res.state = Test::ResultState::pass; \
 		res.lineNr = __LINE__; \
-        res.message = "Expected (" + std::string(#a) + ") to equal (" + std::string(#b) + ") +-"+std::to_string(std::abs(margin)*0.5); \
+        res.message = "Expected (" + std::string(#a) + ") to equal (" + std::string(#b) + ") +-"+::UnitTest::toShortString(std::abs(margin)); \
 		results.results.push_back(res); \
     } \
 	else \
 	{ \
-		TEST_FAIL("Expected (" + std::string(#a) + ") to equal (" + std::string(#b)+ ") +-"+std::to_string(std::abs(margin)*0.5)); \
+		TEST_FAIL("Expected (" + std::string(#a) + ") to equal (" + std::string(#b)+ ") +-"+::UnitTest::toShortString(std::abs(margin))); \
 	}
 
 

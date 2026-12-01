@@ -85,6 +85,16 @@ if(QT_ENABLE)
     list(APPEND LIBRARY_DEPENDENCIES ${QT_LIBS})
 endif()
 
+# UIA settings
+if(UIA_ENABLE)
+    list(APPEND LIBRARY_DEPENDENCIES UIAutomationCore Ole32 OleAut32)
+    # UnitTest_Uia.cpp (core/src/gui) uses a bare #include "UnitTest_Uia.h" which only
+    # resolves if core/inc/gui is on the include path (quoted includes search the .cpp's
+    # own directory first, which doesn't contain the header).
+    list(APPEND UIA_EXTRA_INCLUDE_DIRS $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${INCLUDE_PATH}/gui>)
+endif()
+# end UIA settings
+
 message("Create library with files:")
 foreach(file ${SOURCES})
    message("  File: " ${file})
@@ -106,6 +116,12 @@ if(QT_ENABLE)
         list(APPEND DEFINES_FOR_ALL_PROFILES QT_WIDGETS_ENABLED)
     endif()
 endif()
+
+# UIA settings
+if(UIA_ENABLE)
+    list(APPEND DEFINES_FOR_ALL_PROFILES UNITTEST_UIA_ENABLED)
+endif()
+# end UIA settings
 
 message("Defines for all profiles:")
 foreach(def ${DEFINES_FOR_ALL_PROFILES})
@@ -168,6 +184,7 @@ foreach(profile IN LISTS PROFILES)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
         $<INSTALL_INTERFACE:include/${LIBRARY_NAME}>
         ${DEPENDENCIES_INCLUDE_PATHS}
+        ${UIA_EXTRA_INCLUDE_DIRS}
     )
 
     if(QT_ENABLE)

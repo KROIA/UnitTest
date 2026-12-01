@@ -226,8 +226,19 @@ drawn over the target. The marker is a separate overlay window, never a styleshe
 under test — that widget's own stylesheet may carry meaning.<br>
 `examples/GuiExample` runs in watch mode by default and takes `--fast` for the CI behaviour.<br>
 
-### Synthetic and real input
-Two layers, and the difference matters:<br>
+### Three layers of GUI testing
+Three ways to drive a UI, and they solve different problems:<br>
+
+| Layer | Lives in | Drives | Enable with | Example |
+|---|---|---|---|---|
+| **Synthetic** (`click`, `type`, ...) | Same process as the test | `QWidget*` directly, via `QMouseEvent`/`QKeyEvent` | `UNITTEST_GUI_ENABLED` (`QT_ENABLE`) | `examples/GuiExample` |
+| **Real input** (`clickReal`, `typeReal`, `dragReal`, ...) | Same process as the test | The same `QWidget*`, but through real OS cursor/keyboard injection | `UNITTEST_GUI_ENABLED` (`QT_ENABLE`) | `examples/GuiExample` |
+| **UIA** (`UnitTest::Uia::...`) | Separate, already-running process | Whatever the OS accessibility tree exposes (`IUIAutomation`), Qt or not | `UNITTEST_UIA_ENABLED` (`UIA_ENABLE`) | `examples/UiaExample` |
+
+**Decision rule:** use synthetic by default; reach for real input only to prove the real-input path
+itself still works end to end; reach for UIA only to test the shipped `.exe` as a separate process,
+or to drive a non-Qt/native control the synthetic layer cannot touch.<br>
+
 - **Synthetic** (`click`, `type`, ...) builds `QMouseEvent`/`QKeyEvent` and sends it straight to the
 widget. The cursor does not move, no window needs focus, nothing on the desktop is disturbed, and
 it runs at full speed. **This is what a test suite should use.**<br>
@@ -237,6 +248,16 @@ that the widget is genuinely hittable and not covered by something else — but 
 to be foreground and the cursor undisturbed, so **anything else using the desktop can break it**.
 Keep it out of the default suite, or gate it behind an environment variable. Windows only for now;
 it returns `false` on other platforms.<br>
+- **UIA** (`UnitTest::Uia`, `core/inc/gui/UnitTest_Uia.h`) drives a **separate** process purely from
+the outside, through the Windows accessibility tree (`IUIAutomation`) — `launch`/`attach`/
+`attachByWindowTitle` to get hold of it, `findWindow`/`findElement`/`findElementByName`/
+`findElementsByControlType` to locate an element (wrapped in the move-only `UiaElement`), then
+`invoke`/`setValue`/`toggle`/`select`/`selectItemByName`/`expand`/`collapse`/`scrollIntoView`/
+`clickAt` to drive it, with `waitFor`/`onNextWindow`/`closeWindow` for timing and dialogs. No Qt
+dependency at all, so it is the only layer that can test a compiled binary as a black box or reach a
+native control the Gui module never sees. Needs the `UIA_ENABLE` CMake option (`UNITTEST_UIA_ENABLED`),
+mirroring how `QT_ENABLE` gates the Gui module. A complete, runnable setup — launching a throwaway
+native window as a child process and driving it end to end — is in `examples/UiaExample`.<br>
 
 ### Things worth knowing
 - A **hidden or disabled** widget always refuses input and the call returns `false`. A test that
@@ -248,4 +269,11 @@ triggers the default button and would close the dialog the test is filling in.<b
 - Never `sleep` in a GUI test. `waitFor(predicate, timeoutMs)` keeps the event loop running, which
 is what the widget needs in order to react.<br>
 - Native file dialogs cannot be driven; set `QFileDialog::DontUseNativeDialog` in code under test.<br>
+
+
+## Changelog
+
+| Version | Date | Summary |
+|---|---|---|
+| [1.1.0](changelogs/1.1.0.md) | 2026-12-01 | UIA black-box testing module (`UnitTest::Uia`), `UIA_ENABLE` CMake option, `UiaExample`; `TEST_COMPARE_F` margin message fix |
 

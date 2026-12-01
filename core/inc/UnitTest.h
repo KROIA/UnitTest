@@ -14,4 +14,7 @@
 
 /// USER_SECTION_START 2
 #include "Test.h"
+#ifdef UNITTEST_UIA_ENABLED
+#include "gui/UnitTest_Uia.h"
+#endif
 /// USER_SECTION_END

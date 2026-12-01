@@ -33,7 +33,7 @@ include(cmake/utility.cmake)
 set(LIBRARY_NAME UnitTest)                   # <AUTO_REPLACED>
 
 # Library version (used for CMake package version file)
-set(LIBRARY_VERSION "1.0.0")                    # <AUTO_REPLACED>
+set(LIBRARY_VERSION "1.1.0")                    # <AUTO_REPLACED>
 
 # Define is only active if the library is built
 set(LIB_DEFINE UNITTEST_LIB)                # <AUTO_REPLACED>
@@ -63,6 +63,10 @@ set(CMAKE_CXX_STANDARD 17)                      # <AUTO_REPLACED>
 set(CMAKE_CXX_STANDARD_REQUIRED ON)             # <AUTO_REPLACED> 
 
 ## USER_SECTION_START 2
+
+# UIA settings (Windows UI Automation black-box testing module, Qt-free)
+option(UIA_ENABLE "Enable Windows UI Automation (UIA) black-box testing module" ON)
+# end UIA settings
 
 ## USER_SECTION_END
 
