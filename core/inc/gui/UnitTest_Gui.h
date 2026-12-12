@@ -84,8 +84,9 @@ namespace UnitTest
 		// True when a GUI session exists and widgets can actually be shown. A test should skip, not
 		// fail, when this is false.
 		bool isAvailable();
-		// Shows a window and waits until it is actually mapped — `show()` alone is not enough to
-		// click into it.
+		// Shows a window and waits until it is actually mapped and exposed — `show()` alone is not
+		// enough to click into it. It does not wait for activation; for that use
+		// `waitFor([w] { return w->isActiveWindow(); })`.
 		bool showAndWait(QWidget* window, int timeoutMs = 2000);
 
 		// ---------------------------------------------------------------- finding
@@ -139,6 +140,7 @@ namespace UnitTest
 
 		// Clicks the box rather than calling setChecked(), so anything listening to `toggled` runs.
 		bool setChecked(QAbstractButton* button, bool checked);
+		// Like a user's pick: sets the index and emits activated() (and textActivated()).
 		bool selectComboText(QComboBox* combo, const QString& itemText);
 		bool selectComboIndex(QComboBox* combo, int index);
 		// Types the value into the editor and commits it, which exercises the validator and any
@@ -192,6 +194,9 @@ namespace UnitTest
 			int timeoutMs = 5000);
 		// The common case: a QMessageBox nobody named. `buttonText` is matched loosely ("OK", "Yes").
 		void onNextMessageBox(const QString& buttonText, int timeoutMs = 5000);
+		// Drops every onNextWindow/onNextWindowOfClass/onNextMessageBox registration still waiting, so
+		// it cannot act on a later test's window. Call it at the end of a test (e.g. in onTestsEnd()).
+		void cancelPending();
 
 		bool closeWindow(QWidget* window);
 

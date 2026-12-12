@@ -42,6 +42,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <iostream>
 
@@ -342,10 +343,13 @@ namespace UnitTest
 				return false;
 			}
 			window->show();
-			// Mapped is not the same as shown: clicking before the platform window exists is a race
-			// that only shows up on a loaded machine.
-			return waitFor([window]() { return window->isVisible() && window->windowHandle() != nullptr; },
-				timeoutMs);
+			// Mapped is not the same as shown: clicking or reading geometry before the platform window
+			// exists and is exposed is a race that only shows up on a loaded machine.
+			return waitFor([window]()
+				{
+					return window->isVisible() && window->windowHandle() != nullptr
+						&& window->windowHandle()->isExposed();
+				}, timeoutMs);
 		}
 
 		QWidget* findWidget(const QString& objectName, QWidget* root)
@@ -656,6 +660,12 @@ namespace UnitTest
 				return false;
 			}
 			combo->setCurrentIndex(index);
+			// A user's pick also emits activated(); widgets that react only to user selection listen
+			// to that, not to currentIndexChanged.
+			emit combo->activated(index);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+			emit combo->textActivated(combo->itemText(index));
+#endif
 			QApplication::processEvents();
 			return combo->currentIndex() == index;
 		}
@@ -1001,12 +1011,15 @@ namespace UnitTest
 
 		namespace
 		{
+			const char* const kPollerName = "UnitTest_Gui_onNextWindow";
+
 			// Polls from the event loop rather than blocking: the caller is about to sit inside a
 			// modal exec() and cannot run anything itself.
 			void pollForWindow(const std::function<QWidget*()>& locate,
 				const std::function<void(QWidget*)>& action, int timeoutMs)
 			{
 				QTimer* poller = new QTimer(qApp);
+				poller->setObjectName(kPollerName);
 				const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
 				poller->setInterval(25);
 				QObject::connect(poller, &QTimer::timeout, poller, [poller, locate, action, deadline]()
@@ -1075,6 +1088,19 @@ namespace UnitTest
 					// Nothing matched: close it anyway, or the test hangs on a dialog nobody can see.
 					box->reject();
 				}, timeoutMs);
+		}
+
+		void cancelPending()
+		{
+			if (!qApp)
+			{
+				return;
+			}
+			for (QTimer* poller : qApp->findChildren<QTimer*>(kPollerName, Qt::FindDirectChildrenOnly))
+			{
+				poller->stop();
+				delete poller;
+			}
 		}
 
 		bool closeWindow(QWidget* window)
