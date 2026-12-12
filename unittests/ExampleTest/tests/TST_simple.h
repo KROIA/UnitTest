@@ -10,6 +10,7 @@ public:
 		: Test("TST_simple")
 	{
 		ADD_TEST(TST_simple::test1);
+		ADD_TEST(TST_simple::countTotals);
 		setBreakOnFail(false);
 		//ADD_TEST(TST_simple::test2);
 
@@ -48,6 +49,24 @@ private:
 
 
 
+
+	TEST_FUNCTION(countTotals)
+	{
+		TEST_START;
+
+		// Root -> 2 classes -> 3 methods, one failing.
+		TestResults pass, fail, classA, classB, root;
+		fail.setSuccess(false);
+		classA.subResults = { pass, fail };
+		classB.subResults = { pass };
+		root.subResults = { classA, classB };
+
+		const Totals totals = Test::countTotals(root);
+		TEST_COMPARE(totals.tests, size_t(3));
+		TEST_COMPARE(totals.passed, size_t(2));
+		TEST_COMPARE(totals.failed, size_t(1));
+		TEST_COMPARE(totals.classes, size_t(2));
+	}
 
 	TEST_FUNCTION(test2)
 	{

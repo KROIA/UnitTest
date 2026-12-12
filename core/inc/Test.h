@@ -111,7 +111,18 @@ namespace UnitTest
 
 		static const std::vector<Test*>& getTests();
 		static bool runAllTests(TestResults& results);
+		// Prints the whole tree, then "Totals: <n> tests, <p> passed, <f> failed (<c> classes)".
 		static void printResults(const TestResults& results);
+
+		// Test methods are the leaves of the result tree, classes the nodes between them and the root.
+		struct Totals
+		{
+			size_t tests = 0;
+			size_t passed = 0;
+			size_t failed = 0;
+			size_t classes = 0;
+		};
+		static Totals countTotals(const TestResults& results);
 	protected:
 
 

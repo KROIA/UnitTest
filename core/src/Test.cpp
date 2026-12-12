@@ -220,6 +220,29 @@ namespace UnitTest
 	void Test::printResults(const TestResults& results)
 	{
 		printResultsRecursive(results, 0);
+		const Totals totals = countTotals(results);
+		std::cout << "Totals: " << totals.tests << " tests, " << totals.passed << " passed, "
+			<< totals.failed << " failed (" << totals.classes << " classes)" << std::endl;
+	}
+
+	Test::Totals Test::countTotals(const TestResults& results)
+	{
+		Totals totals;
+		for (const TestResults& sub : results.subResults)
+		{
+			if (sub.subResults.empty())
+			{
+				++totals.tests;
+				++(sub.getSuccess() ? totals.passed : totals.failed);
+				continue;
+			}
+			const Totals inner = countTotals(sub);
+			totals.tests += inner.tests;
+			totals.passed += inner.passed;
+			totals.failed += inner.failed;
+			totals.classes += inner.classes + 1;
+		}
+		return totals;
 	}
 
 	/*void Test::addTest(TestFunction func)
