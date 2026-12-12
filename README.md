@@ -129,6 +129,8 @@ int main(int argc, char* argv[])
     return results.getSuccess();
 }
 ```
+`printResults` ends with a totals line: `Totals: <n> tests, <p> passed, <f> failed (<c> classes)`;
+`Test::countTotals(results)` returns the same numbers.<br>
 The output of tests can look like this:
 
 <img src="documentation/output.png" alt="Overview" width="500"/>
@@ -167,7 +169,7 @@ TEST_FUNCTION(fillingTheFormAddsAnOrderLine)
     TEST_START;
 
     OrderWindow window;                                   // the widget under test
-    TEST_ASSERT(UnitTest::Gui::showAndWait(&window));      // shown AND mapped, not just show()
+    TEST_ASSERT(UnitTest::Gui::showAndWait(&window));      // shown, mapped and exposed, not just show()
 
     TEST_ASSERT(UnitTest::Gui::type(UnitTest::Gui::find<QLineEdit>("partEdit", &window), "LM358DR"));
     TEST_ASSERT(UnitTest::Gui::setSpinValue(UnitTest::Gui::find<QSpinBox>("quantitySpin", &window), 25));
@@ -178,6 +180,31 @@ TEST_FUNCTION(fillingTheFormAddsAnOrderLine)
 }
 ```
 `UnitTest::Gui::ensureApplication()` creates the `QApplication` if the test binary has none.<br>
+`showAndWait` does not wait for activation; use `waitFor([&] { return window.isActiveWindow(); })` for that.<br>
+
+### Background mode (default)
+GUI tests do not steal the desktop: windows they open are shown but never take the OS foreground or
+keyboard focus, and stay behind your other windows, so you can keep working while a suite runs.
+Inside Qt the test still sees normal activation — `QApplication::activeWindow()`, `focusWidget()`
+and what depends on them behave as if the window had been activated, and when the active window
+hides, activation goes back to its parent or the previously active window.<br>
+On Windows this redirects the activation calls (`SetForegroundWindow`, `SetActiveWindow`, `SetFocus`,
+`BringWindowToTop`, `ShowWindow`, `SetWindowPos`) of the Qt DLLs and the test exe. It is installed by
+`ensureApplication()` and `showAndWait()`, so call one of them before the first window is shown.
+Elsewhere it does nothing.<br>
+``` c++
+UnitTest::Gui::setBackgroundMode(false);               // off from here on
+{
+    UnitTest::Gui::BackgroundModeGuard foreground(false); // off for one test, restored afterwards
+}
+```
+`UNITTEST_GUI_FOREGROUND=1` in the environment turns it off for a whole run (debugging).<br>
+The **real-input** functions (`clickReal`, `typeReal`, ...) need the foreground: in background mode
+they take it for the duration of the call, give it back to your application afterwards, and return
+`false` (with a printed reason) when Windows refuses the foreground — rather than clicking into
+whatever is in front. `typeReal` types into the window Qt considers active.<br>
+`ensureApplication()` also turns tooltip animations off, so `QToolTip::isVisible()` is true right
+after a hover instead of after the animation.<br>
 
 ### What the driver offers
 **Finding**<br>
@@ -199,6 +226,7 @@ TEST_FUNCTION(fillingTheFormAddsAnOrderLine)
 
 **Windows and dialogs**<br>
 `waitFor`, `waitForWidget`, `waitForWindowOfClass`, `waitForClosed`, `closeWindow`.<br>
+`selectComboText`/`selectComboIndex` emit `activated()` like a user pick.<br>
 A modal dialog blocks in `exec()`, so what should happen to it is registered **before** the
 blocking call:
 ``` c++
@@ -212,6 +240,8 @@ UnitTest::Gui::onNextWindow("myDialog", [](QWidget*)      // fills a dialog in a
 });
 dialog.exec();
 ```
+A registration whose window never appeared keeps polling until its timeout and could act on a later
+test's window: call `UnitTest::Gui::cancelPending()` at the end of a test (e.g. in `onTestsEnd()`).<br>
 
 ### Watch mode
 By default everything runs at full speed and windows flash past in milliseconds. One call makes the
@@ -245,7 +275,8 @@ it runs at full speed. **This is what a test suite should use.**<br>
 - **Real** (`clickReal`, `doubleClickReal`, `dragReal`, `typeReal`, `moveCursorReal`) asks the widget
 where it is on screen and injects driver-level input there. It proves the whole stack, including
 that the widget is genuinely hittable and not covered by something else — but it needs the window
-to be foreground and the cursor undisturbed, so **anything else using the desktop can break it**.
+to be foreground and the cursor undisturbed, so **anything else using the desktop can break it**
+(in background mode it takes the foreground only for the call, see above).
 Keep it out of the default suite, or gate it behind an environment variable. Windows only for now;
 it returns `false` on other platforms.<br>
 - **UIA** (`UnitTest::Uia`, `core/inc/gui/UnitTest_Uia.h`) drives a **separate** process purely from
@@ -275,5 +306,6 @@ is what the widget needs in order to react.<br>
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.2.0](changelogs/1.2.0.md) | 2026-12-12 | GUI background mode by default (tests no longer steal the foreground), totals line after a run, combo `activated()`, `cancelPending()`, `showAndWait` waits for expose |
 | [1.1.0](changelogs/1.1.0.md) | 2026-12-01 | UIA black-box testing module (`UnitTest::Uia`), `UIA_ENABLE` CMake option, `UiaExample`; `TEST_COMPARE_F` margin message fix |
 
