@@ -48,6 +48,7 @@
 
 #ifdef Q_OS_WIN
 	#include <windows.h>
+	#include <psapi.h>
 #endif
 
 namespace UnitTest
@@ -289,6 +290,427 @@ namespace UnitTest
 			}
 		}
 
+		namespace
+		{
+			// UNITTEST_GUI_FOREGROUND=1 turns background mode off for the whole run (debugging).
+			bool g_backgroundMode = qEnvironmentVariableIntValue("UNITTEST_GUI_FOREGROUND") == 0;
+
+#ifdef Q_OS_WIN
+			// BACKGROUND MODE. Every Qt window would take the OS foreground: the Windows platform
+			// plugin calls ShowWindow(SW_SHOWNORMAL) on show(), SetForegroundWindow/SetFocus on
+			// activateWindow() and on popups, SW_MAXIMIZE on showMaximized(). Qt::WA_ShowWithoutActivating
+			// covers only the first and only for widgets the test creates itself. So the user32 imports
+			// of every non-system module (the Qt DLLs, the platform plugin, the test exe) are redirected
+			// to versions that never activate and keep our top-level windows at the bottom of the
+			// z-order. Inside Qt, activation is emulated with QApplication::setActiveWindow() wherever
+			// Windows would have activated, so activeWindow(), focusWidget() and friends still work.
+
+			int g_realDepth = 0;   // > 0 while a *Real call owns the foreground
+
+			bool hooksActive()
+			{
+				return g_backgroundMode && g_realDepth == 0;
+			}
+
+			struct User32
+			{
+				BOOL(WINAPI* setForegroundWindow)(HWND) = nullptr;
+				HWND(WINAPI* setActiveWindow)(HWND) = nullptr;
+				HWND(WINAPI* setFocus)(HWND) = nullptr;
+				BOOL(WINAPI* bringWindowToTop)(HWND) = nullptr;
+				BOOL(WINAPI* showWindow)(HWND, int) = nullptr;
+				BOOL(WINAPI* setWindowPos)(HWND, HWND, int, int, int, int, UINT) = nullptr;
+			};
+
+			// The real functions, from user32's exports. The hooks call these, never the imported
+			// names, which may themselves be redirected.
+			const User32& real()
+			{
+				static const User32 functions = []()
+					{
+						User32 f;
+						const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+						f.setForegroundWindow = reinterpret_cast<decltype(f.setForegroundWindow)>(GetProcAddress(user32, "SetForegroundWindow"));
+						f.setActiveWindow = reinterpret_cast<decltype(f.setActiveWindow)>(GetProcAddress(user32, "SetActiveWindow"));
+						f.setFocus = reinterpret_cast<decltype(f.setFocus)>(GetProcAddress(user32, "SetFocus"));
+						f.bringWindowToTop = reinterpret_cast<decltype(f.bringWindowToTop)>(GetProcAddress(user32, "BringWindowToTop"));
+						f.showWindow = reinterpret_cast<decltype(f.showWindow)>(GetProcAddress(user32, "ShowWindow"));
+						f.setWindowPos = reinterpret_cast<decltype(f.setWindowPos)>(GetProcAddress(user32, "SetWindowPos"));
+						return f;
+					}();
+				return functions;
+			}
+
+			bool isOwnWindow(HWND hwnd)
+			{
+				DWORD pid = 0;
+				return hwnd && GetWindowThreadProcessId(hwnd, &pid) && pid == GetCurrentProcessId();
+			}
+
+			bool isOwnTopLevel(HWND hwnd)
+			{
+				return isOwnWindow(hwnd) && GetAncestor(hwnd, GA_ROOT) == hwnd;
+			}
+
+			void sendToBottom(HWND hwnd)
+			{
+				real().setWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+					SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+			}
+
+			QWidget* widgetFor(HWND hwnd)
+			{
+				for (QWidget* window : QApplication::topLevelWidgets())
+				{
+					if (reinterpret_cast<HWND>(window->internalWinId()) == hwnd)
+					{
+						return window;
+					}
+				}
+				return nullptr;
+			}
+
+			QList<QPointer<QWidget>> g_activationHistory;
+
+			void activateInQt(QWidget* window)
+			{
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+				QApplication::setActiveWindow(window);
+QT_WARNING_POP
+			}
+
+			// Where Windows would have activated hwnd, activate it inside Qt only — queued, so it runs
+			// after the platform call that asked for it has returned.
+			void emulateActivation(HWND hwnd)
+			{
+				if (!qApp)
+				{
+					return;
+				}
+				QMetaObject::invokeMethod(qApp, [hwnd]()
+					{
+						QWidget* window = widgetFor(hwnd);
+						if (!window || !window->isVisible() || !hooksActive())
+						{
+							return;
+						}
+						const Qt::WindowType type = window->windowType();
+						if (type == Qt::Popup || type == Qt::ToolTip || type == Qt::SplashScreen)
+						{
+							return;
+						}
+						g_activationHistory.removeAll(window);
+						g_activationHistory.append(window);
+						activateInQt(window);
+					}, Qt::QueuedConnection);
+			}
+
+			// Windows hands activation on when the active window hides; nothing does that for an
+			// emulated one. Transient parent first, then the most recently activated visible window.
+			void handOffActivation(const QPointer<QWidget>& hidden)
+			{
+				if (!qApp || !hooksActive())
+				{
+					return;
+				}
+				QWidget* current = QApplication::activeWindow();
+				if (current && current->isVisible())
+				{
+					return;
+				}
+				QWidget* next = nullptr;
+				if (hidden && hidden->parentWidget() && hidden->parentWidget()->window()->isVisible())
+				{
+					next = hidden->parentWidget()->window();
+				}
+				for (int i = g_activationHistory.size() - 1; !next && i >= 0; --i)
+				{
+					QWidget* candidate = g_activationHistory[i];
+					if (candidate && candidate != hidden && candidate->isVisible())
+					{
+						next = candidate;
+					}
+				}
+				activateInQt(next);
+			}
+
+			class HandOffFilter : public QObject
+			{
+			public:
+				using QObject::QObject;
+				bool eventFilter(QObject* watched, QEvent* event) override
+				{
+					if (event->type() == QEvent::Hide && watched->isWidgetType()
+						&& static_cast<QWidget*>(watched)->isWindow() && hooksActive())
+					{
+						QPointer<QWidget> hidden = static_cast<QWidget*>(watched);
+						QMetaObject::invokeMethod(qApp, [hidden]() { handOffActivation(hidden); },
+							Qt::QueuedConnection);
+					}
+					return false;
+				}
+			};
+			QPointer<HandOffFilter> g_handOffFilter;
+
+			BOOL WINAPI hookSetForegroundWindow(HWND hwnd)
+			{
+				if (!hooksActive() || !isOwnTopLevel(hwnd))
+				{
+					return real().setForegroundWindow(hwnd);
+				}
+				emulateActivation(hwnd);
+				return TRUE;
+			}
+
+			HWND WINAPI hookSetActiveWindow(HWND hwnd)
+			{
+				if (!hooksActive() || !isOwnTopLevel(hwnd))
+				{
+					return real().setActiveWindow(hwnd);
+				}
+				emulateActivation(hwnd);
+				return GetActiveWindow();
+			}
+
+			// SetFocus on a window of an inactive top-level activates that top-level first.
+			HWND WINAPI hookSetFocus(HWND hwnd)
+			{
+				if (!hooksActive() || !isOwnWindow(hwnd))
+				{
+					return real().setFocus(hwnd);
+				}
+				emulateActivation(GetAncestor(hwnd, GA_ROOT));
+				return GetFocus();
+			}
+
+			BOOL WINAPI hookBringWindowToTop(HWND hwnd)
+			{
+				if (!hooksActive() || !isOwnTopLevel(hwnd))
+				{
+					return real().bringWindowToTop(hwnd);
+				}
+				return TRUE;
+			}
+
+			BOOL WINAPI hookShowWindow(HWND hwnd, int command)
+			{
+				if (!hooksActive() || !isOwnTopLevel(hwnd))
+				{
+					return real().showWindow(hwnd, command);
+				}
+				const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+				bool activates = (exStyle & WS_EX_NOACTIVATE) == 0;
+				BOOL result = FALSE;
+				switch (command)
+				{
+				case SW_SHOWNORMAL:
+				case SW_RESTORE:
+				case SW_SHOWDEFAULT:
+					result = real().showWindow(hwnd, SW_SHOWNOACTIVATE);
+					break;
+				case SW_SHOW:
+					result = real().showWindow(hwnd, SW_SHOWNA);
+					break;
+				case SW_SHOWMINIMIZED:
+					result = real().showWindow(hwnd, SW_SHOWMINNOACTIVE);
+					activates = false;
+					break;
+				case SW_SHOWMAXIMIZED:
+					// There is no non-activating maximize command; WS_EX_NOACTIVATE suppresses it.
+					SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE);
+					result = real().showWindow(hwnd, command);
+					SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+					break;
+				default:   // SW_HIDE, SW_MINIMIZE and the commands that already do not activate
+					return real().showWindow(hwnd, command);
+				}
+				sendToBottom(hwnd);
+				if (activates)
+				{
+					emulateActivation(hwnd);
+				}
+				return result;
+			}
+
+			BOOL WINAPI hookSetWindowPos(HWND hwnd, HWND insertAfter, int x, int y, int cx, int cy, UINT flags)
+			{
+				if (!hooksActive() || !isOwnTopLevel(hwnd))
+				{
+					return real().setWindowPos(hwnd, insertAfter, x, y, cx, cy, flags);
+				}
+				if ((flags & SWP_NOZORDER) == 0)
+				{
+					insertAfter = HWND_BOTTOM;
+				}
+				return real().setWindowPos(hwnd, insertAfter, x, y, cx, cy, flags | SWP_NOACTIVATE);
+			}
+
+			// Rewrites the import address table entries that point at one of the six functions.
+			// Comparing addresses rather than names makes it idempotent: an entry already redirected
+			// no longer matches.
+			// ponytail: plain imports only. A module that reaches these functions through delay-load
+			// imports or GetProcAddress keeps the activating versions; none of Qt's does.
+			void redirectImports(HMODULE module)
+			{
+				const struct { const void* from; const void* to; } redirects[] = {
+					{ reinterpret_cast<const void*>(real().setForegroundWindow), reinterpret_cast<const void*>(&hookSetForegroundWindow) },
+					{ reinterpret_cast<const void*>(real().setActiveWindow), reinterpret_cast<const void*>(&hookSetActiveWindow) },
+					{ reinterpret_cast<const void*>(real().setFocus), reinterpret_cast<const void*>(&hookSetFocus) },
+					{ reinterpret_cast<const void*>(real().bringWindowToTop), reinterpret_cast<const void*>(&hookBringWindowToTop) },
+					{ reinterpret_cast<const void*>(real().showWindow), reinterpret_cast<const void*>(&hookShowWindow) },
+					{ reinterpret_cast<const void*>(real().setWindowPos), reinterpret_cast<const void*>(&hookSetWindowPos) },
+				};
+				BYTE* base = reinterpret_cast<BYTE*>(module);
+				const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+				{
+					return;
+				}
+				const IMAGE_NT_HEADERS* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+				const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+				if (imports.VirtualAddress == 0)
+				{
+					return;
+				}
+				for (const IMAGE_IMPORT_DESCRIPTOR* descriptor =
+					reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress);
+					descriptor->Name != 0; ++descriptor)
+				{
+					for (IMAGE_THUNK_DATA* thunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor->FirstThunk);
+						thunk->u1.Function != 0; ++thunk)
+					{
+						for (const auto& redirect : redirects)
+						{
+							if (redirect.from && thunk->u1.Function == reinterpret_cast<ULONG_PTR>(redirect.from))
+							{
+								DWORD protection = 0;
+								if (VirtualProtect(&thunk->u1.Function, sizeof(thunk->u1.Function), PAGE_READWRITE, &protection))
+								{
+									thunk->u1.Function = reinterpret_cast<ULONG_PTR>(redirect.to);
+									VirtualProtect(&thunk->u1.Function, sizeof(thunk->u1.Function), protection, &protection);
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// Safe to call repeatedly: each call also covers modules loaded since the last one
+			// (platform plugin, styles).
+			void installBackgroundMode()
+			{
+				if (!qApp)
+				{
+					return;
+				}
+				if (!g_handOffFilter)
+				{
+					g_handOffFilter = new HandOffFilter(qApp);
+					qApp->installEventFilter(g_handOffFilter);
+				}
+				wchar_t windowsDir[MAX_PATH] = {};
+				const UINT windowsDirLength = GetWindowsDirectoryW(windowsDir, MAX_PATH);
+				HMODULE modules[1024];
+				DWORD needed = 0;
+				if (!K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed))
+				{
+					return;
+				}
+				const DWORD count = qMin<DWORD>(needed / sizeof(HMODULE), 1024);
+				for (DWORD i = 0; i < count; ++i)
+				{
+					wchar_t path[MAX_PATH] = {};
+					GetModuleFileNameW(modules[i], path, MAX_PATH);
+					if (windowsDirLength > 0 && _wcsnicmp(path, windowsDir, windowsDirLength) == 0)
+					{
+						continue;   // system DLLs call each other; leave them alone
+					}
+					redirectImports(modules[i]);
+				}
+			}
+
+			// Held by every *Real function: the hooks pass through while it lives, and when the
+			// outermost one ends the foreground goes back to whoever had it and Qt keeps its active window.
+			class RealInputScope
+			{
+			public:
+				RealInputScope()
+				{
+					if (g_realDepth++ == 0)
+					{
+						m_previousForeground = GetForegroundWindow();
+					}
+				}
+				~RealInputScope()
+				{
+					if (--g_realDepth != 0 || !g_backgroundMode)
+					{
+						return;
+					}
+					QPointer<QWidget> active = QApplication::activeWindow();
+					if (m_previousForeground && !isOwnWindow(m_previousForeground))
+					{
+						real().setForegroundWindow(m_previousForeground);
+					}
+					for (QWidget* window : QApplication::topLevelWidgets())
+					{
+						if (window->isVisible() && window->internalWinId())
+						{
+							sendToBottom(reinterpret_cast<HWND>(window->internalWinId()));
+						}
+					}
+					// Qt hears about the deactivation through its event queue; restore after it.
+					QApplication::processEvents();
+					if (active)
+					{
+						activateInQt(active);
+					}
+				}
+				RealInputScope(const RealInputScope&) = delete;
+				RealInputScope& operator=(const RealInputScope&) = delete;
+			private:
+				HWND m_previousForeground = nullptr;
+			};
+
+			// Real input lands wherever the OS cursor and focus are, so it must not run unless the
+			// window really is in front.
+			bool takeForeground(QWidget* window)
+			{
+				window->raise();
+				window->activateWindow();
+				QApplication::processEvents();
+				if (!g_backgroundMode)
+				{
+					return true;   // unchanged behaviour outside background mode
+				}
+				const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+				if (waitFor([hwnd]() { return GetForegroundWindow() == hwnd; }, 500))
+				{
+					return true;
+				}
+				std::cout << "  ~ real input refused: Windows did not give the test window the foreground"
+					<< std::endl;
+				return false;
+			}
+#else
+			void installBackgroundMode()
+			{
+			}
+#endif
+		}
+
+		void setBackgroundMode(bool enabled)
+		{
+			g_backgroundMode = enabled;
+			installBackgroundMode();
+		}
+
+		bool backgroundMode()
+		{
+			return g_backgroundMode;
+		}
+
 		void setStepDelay(int milliseconds)
 		{
 			g_stepDelayMs = milliseconds > 0 ? milliseconds : 0;
@@ -321,13 +743,17 @@ namespace UnitTest
 
 		bool ensureApplication()
 		{
-			if (qApp)
+			if (!qApp)
 			{
-				return true;
+				// QApplication aborts rather than returns when no GUI is available, so there is
+				// nothing to check afterwards — a headless session fails here, loudly, which is honest.
+				new QApplication(g_argc, g_argv);
 			}
-			// QApplication aborts rather than returns when no GUI is available, so there is nothing
-			// to check afterwards — a headless session fails here, loudly, which is honest.
-			new QApplication(g_argc, g_argv);
+			// Tooltip animations keep QToolTip::isVisible() false for their duration, which makes
+			// tooltip assertions timing-dependent.
+			QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
+			QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
+			installBackgroundMode();
 			return qApp != nullptr;
 		}
 
@@ -342,6 +768,7 @@ namespace UnitTest
 			{
 				return false;
 			}
+			installBackgroundMode();
 			window->show();
 			// Mapped is not the same as shown: clicking or reading geometry before the platform window
 			// exists and is exposed is a race that only shows up on a loaded machine.
@@ -1117,6 +1544,7 @@ namespace UnitTest
 		bool clickReal(QWidget* target)
 		{
 #ifdef Q_OS_WIN
+			RealInputScope scope;
 			if (!moveCursorReal(target, clickPoint(target)))
 			{
 				return false;
@@ -1136,6 +1564,7 @@ namespace UnitTest
 		bool doubleClickReal(QWidget* target)
 		{
 #ifdef Q_OS_WIN
+			RealInputScope scope;
 			if (!clickReal(target))
 			{
 				return false;
@@ -1153,6 +1582,7 @@ namespace UnitTest
 		bool dragReal(QWidget* target, const QPoint& fromLocal, const QPoint& toLocal, int steps)
 		{
 #ifdef Q_OS_WIN
+			RealInputScope scope;
 			if (!moveCursorReal(target, fromLocal))
 			{
 				return false;
@@ -1182,14 +1612,11 @@ namespace UnitTest
 		bool moveCursorReal(QWidget* target, const QPoint& localPos)
 		{
 #ifdef Q_OS_WIN
-			if (!isUsable(target))
+			RealInputScope scope;
+			if (!isUsable(target) || !takeForeground(target->window()))
 			{
 				return false;
 			}
-			QWidget* window = target->window();
-			window->raise();
-			window->activateWindow();
-			QApplication::processEvents();
 			const POINT global = physicalGlobal(target, localPos);
 			return SetCursorPos(global.x, global.y) != FALSE;
 #else
@@ -1201,6 +1628,17 @@ namespace UnitTest
 		bool typeReal(const QString& text)
 		{
 #ifdef Q_OS_WIN
+			RealInputScope scope;
+			// In background mode the OS focus is in the user's application, not ours: bring the
+			// window Qt considers active to the front first, or the keystrokes land over there.
+			if (g_backgroundMode)
+			{
+				QWidget* active = QApplication::activeWindow();
+				if (!active || !takeForeground(active))
+				{
+					return false;
+				}
+			}
 			for (const QChar character : text)
 			{
 				const SHORT scan = VkKeyScanW(character.unicode());

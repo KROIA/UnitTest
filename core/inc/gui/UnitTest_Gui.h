@@ -79,6 +79,31 @@ namespace UnitTest
 
 		// ---------------------------------------------------------------- session
 
+		// BACKGROUND MODE (default on, Windows only). Windows opened by GUI tests are shown but never
+		// take the OS foreground or keyboard focus from the user, and stay behind the user's windows.
+		// Inside Qt the test still sees normal activation: QApplication::activeWindow(), focusWidget()
+		// and everything depending on them behave as if the window had been activated.
+		// It works by redirecting the user32 activation calls of the loaded non-system modules (the
+		// Qt DLLs and platform plugin); it is installed by ensureApplication() and showAndWait(), so
+		// call one of them before the first window is shown.
+		// Off for a whole run: environment variable UNITTEST_GUI_FOREGROUND=1. Off for one test:
+		// BackgroundModeGuard. The *Real functions take the foreground for the duration of the call
+		// and hand it back afterwards; they return false if Windows refuses the foreground.
+		void setBackgroundMode(bool enabled);
+		bool backgroundMode();
+
+		// Sets the background mode for its scope and restores the previous one afterwards.
+		class BackgroundModeGuard
+		{
+		public:
+			explicit BackgroundModeGuard(bool enabled) : m_previous(backgroundMode()) { setBackgroundMode(enabled); }
+			~BackgroundModeGuard() { setBackgroundMode(m_previous); }
+			BackgroundModeGuard(const BackgroundModeGuard&) = delete;
+			BackgroundModeGuard& operator=(const BackgroundModeGuard&) = delete;
+		private:
+			bool m_previous;
+		};
+
 		// Creates the QApplication if the test binary does not have one yet. Safe to call repeatedly.
 		bool ensureApplication();
 		// True when a GUI session exists and widgets can actually be shown. A test should skip, not
@@ -203,7 +228,9 @@ namespace UnitTest
 		// ---------------------------------------------------------------- real input
 
 		// Raises and activates the widget's window, then injects driver-level events at the widget's
-		// own screen position. Windows only for now; returns false elsewhere.
+		// own screen position. Windows only for now; returns false elsewhere. They drive the user's
+		// real cursor and keyboard and need the OS foreground: in background mode they take it for
+		// the call and give it back afterwards, and return false when Windows refuses it.
 		bool clickReal(QWidget* target);
 		bool doubleClickReal(QWidget* target);
 		bool dragReal(QWidget* target, const QPoint& fromLocal, const QPoint& toLocal, int steps = 20);
